@@ -13,7 +13,7 @@ const { categories, loading: listLoading, load } = useIndexList()
 const {
   metrics, series, events, volatility, recentCloses, compareData, vix,
   status, statusError, debug, sourceNote, isHistorical,
-  refresh, applyManual, invalidate
+  refresh, applyManual, invalidate, refreshCompare, compareLoading, compareError
 } = useIndexData()
 
 const selectedSymbol = ref('^NDX')
@@ -23,8 +23,17 @@ const customSymbol = ref('')
 const customName = ref('')
 const customItems = ref([])
 const loading = ref(false)
-const manualOpen = ref(false)
-const theme = ref(localStorage.getItem('monitor_theme') || 'dark')
+const historyMode = ref(false)
+const compareOpen = ref(false)
+const compareSearch = ref('')
+const dateError = ref('')
+const resultKey = ref('')
+const currentKey = computed(() => `${selectedSymbol.value}|${asOfDate.value}`)
+const customError = ref('')
+let savedTheme
+try { savedTheme = localStorage.getItem('monitor_theme') } catch {}
+const theme = ref(savedTheme || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'))
+watch(theme, value => { document.documentElement.dataset.theme = value }, { immediate: true })
 
 const allItems = computed(() => [
   ...(categories.value.indices || []),
@@ -57,7 +66,7 @@ const compareOptions = computed(() => {
   if (indices.length) groups.push({ label: '指数', options: indices })
   if (stocks.length) groups.push({ label: '个股', options: stocks })
   if (customs.length) groups.push({ label: '自定义', options: customs })
-  return groups
+  return groups.map(g => ({ ...g, options: g.options.filter(i => `${i.name} ${i.symbol}`.toLowerCase().includes(compareSearch.value.toLowerCase())) })).filter(g => g.options.length)
 })
 
 const compareLabels = computed(() =>
@@ -69,7 +78,7 @@ const compareLabels = computed(() =>
 
 function toggleTheme() {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
-  localStorage.setItem('monitor_theme', theme.value)
+  try { localStorage.setItem('monitor_theme', theme.value) } catch {}
 }
 
 function toggleCompare(symbol) {
@@ -78,32 +87,32 @@ function toggleCompare(symbol) {
     compareSymbols.value.splice(idx, 1)
   } else {
     if (compareSymbols.value.length >= 3) {
-      alert('最多选择 3 个对比标的')
       return
     }
     compareSymbols.value.push(symbol)
   }
-  scheduleRefresh()
+  refreshCompare(compareSymbols.value, asOfDate.value || null)
 }
 
 function removeCompare(symbol) {
   compareSymbols.value = compareSymbols.value.filter(s => s !== symbol)
-  scheduleRefresh()
+  refreshCompare(compareSymbols.value, asOfDate.value || null)
 }
 
 function clearCompare() {
   compareSymbols.value = []
   compareData.value = []
-  scheduleRefresh()
+  refreshCompare([], asOfDate.value || null)
 }
 
 function onAddCustom() {
   const sym = customSymbol.value.trim().toUpperCase()
   const name = customName.value.trim() || sym
   if (!sym) {
-    alert('请输入 symbol')
+    customError.value = '请输入标的代码，如 AAPL'
     return
   }
+  customError.value = ''
   const existing = allItems.value.find(i => i.symbol === sym)
   if (existing) {
     selectedSymbol.value = sym
@@ -118,9 +127,13 @@ function onAddCustom() {
 
 let refreshTimer = null
 function scheduleRefresh() {
+  if (historyMode.value && !asOfDate.value) { dateError.value = '请选择有效的历史截止日期。'; return }
   invalidate()
   ++refreshVersion
-  metrics.value = null
+  if (resultKey.value !== currentKey.value) {
+    metrics.value = null
+    series.value = []; events.value = []; compareData.value = []
+  }
   loading.value = true
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => doRefresh(), 300)
@@ -131,7 +144,9 @@ async function doRefresh() {
   const version = ++refreshVersion
   loading.value = true
   try {
-    await refresh(selectedSymbol.value, asOfDate.value || null, compareSymbols.value)
+    const key = currentKey.value
+    await refresh(selectedSymbol.value, asOfDate.value || null, compareSymbols.value, resultKey.value === key)
+    if (version === refreshVersion && metrics.value) resultKey.value = key
   } finally {
     if (version === refreshVersion) loading.value = false
   }
@@ -157,10 +172,38 @@ function onManualSubmit(payload) {
   ++refreshVersion
   invalidate()
   loading.value = false
+  historyMode.value = false
+  asOfDate.value = ''
   applyManual(payload, selectedSymbol.value)
+  resultKey.value = currentKey.value
 }
 
-watch(asOfDate, () => scheduleRefresh())
+watch(asOfDate, () => {
+  if (!historyMode.value) { dateError.value = ''; return }
+  if (!asOfDate.value) {
+    clearTimeout(refreshTimer)
+    ++refreshVersion
+    invalidate()
+    loading.value = false
+    metrics.value = null
+    series.value = []; events.value = []; compareData.value = []
+    status.value = ''
+    dateError.value = '请选择有效的历史截止日期。'
+    return
+  }
+  dateError.value = ''
+  scheduleRefresh()
+})
+function setMode(historical) {
+  historyMode.value = historical
+  if (historical) {
+    if (!asOfDate.value) asOfDate.value = new Date().toISOString().slice(0, 10)
+    else scheduleRefresh()
+  } else {
+    asOfDate.value = ''
+    scheduleRefresh()
+  }
+}
 
 onMounted(async () => {
   await load()
@@ -190,34 +233,50 @@ onMounted(async () => {
 
     <!-- 历史日期 + 快捷按钮 -->
     <div class="w-full max-w-2xl flex flex-col gap-2">
+      <h1 class="text-xl font-bold text-gold text-center">指数回撤与修复监控</h1>
       <div class="flex flex-wrap gap-2 justify-center items-center">
-        <label class="text-gold text-sm">历史日期：</label>
+        <button type="button" :aria-pressed="!historyMode" class="mode-button" @click="setMode(false)">最新数据</button>
+        <button type="button" :aria-pressed="historyMode" class="mode-button" @click="setMode(true)">历史快照</button>
+        <label v-if="historyMode" for="history-date" class="text-gold text-sm">截止日期：</label>
         <input
+          v-if="historyMode"
+          id="history-date"
           v-model="asOfDate"
           type="date"
           :max="new Date().toISOString().slice(0, 10)"
           class="px-3 py-2 rounded-md border border-gold/30 bg-navy-bg text-gold text-sm"
         />
         <button
-          v-if="isHistorical"
-          class="px-4 py-2 rounded-md border border-gold/50 bg-navy-card/60 text-gold/80 text-sm hover:bg-gold hover:text-navy-bg transition-colors"
-          @click="onBackToLatest"
-        >
-          回到最新
-        </button>
-        <button
           class="px-4 py-2 rounded-md border border-gold bg-navy-card text-gold text-sm hover:bg-gold hover:text-navy-bg transition-colors"
+          :disabled="loading"
           @click="onViewHistory"
         >
-          刷新
+          {{ loading ? '更新中…' : '刷新' }}
         </button>
       </div>
     </div>
 
+    <p v-if="dateError" role="alert" class="text-red-400 text-sm">{{ dateError }}</p>
+    <div role="status" aria-live="polite" class="text-sm text-center" :class="statusError ? 'text-red-400' : 'text-gold'">{{ status }}</div>
+    <div class="w-full max-w-[800px] result-frame" :aria-busy="loading">
+      <MonitorSvg v-if="metrics"
+        :title="selectedName + (isHistorical ? ' 历史快照 · ' + asOfDate : ' 回撤与修复监控')"
+        :symbol-label="'代码 ' + selectedSymbol" :metrics="metrics" :volatility="volatility"
+        :recent-closes="recentCloses" :source-note="sourceNote" :max-drawdown-text="maxDrawdownText"
+        :theme="theme" :vix="vix" :loading="loading" :events="events" />
+      <div v-else class="result-placeholder" role="status">
+        <span>{{ loading ? '正在加载 ' + selectedName + '…' : '暂无可用指标，请刷新或补充数据' }}</span>
+      </div>
+    </div>
+    <details class="w-full max-w-[800px] text-sm text-gold/70">
+      <summary class="cursor-pointer">数据说明</summary>
+      <p class="mt-2">{{ sourceNote }}</p><p>{{ debug }}</p>
+    </details>
+
     <!-- 对比标的：chip 标签 -->
     <div class="w-full max-w-2xl bg-navy-card/40 border border-gold/30 rounded-xl p-3">
       <div class="flex items-center justify-between mb-2">
-        <span class="text-gold text-sm font-bold">对比标的（最多3个）</span>
+        <button class="text-gold text-sm font-bold min-h-[44px]" :aria-expanded="compareOpen" aria-controls="compare-picker" @click="compareOpen = !compareOpen">{{ compareOpen ? '收起对比选择' : '添加对比' }}（{{ compareSymbols.length }}/3）</button>
         <button
           v-if="compareSymbols.length"
           class="px-3 py-1 rounded-md border border-gold/50 bg-navy-card/60 text-gold/80 text-xs hover:bg-gold hover:text-navy-bg transition-colors"
@@ -242,7 +301,10 @@ onMounted(async () => {
         </span>
       </div>
 
-      <div class="flex flex-col gap-2">
+      <div v-show="compareOpen" id="compare-picker" class="flex flex-col gap-2">
+        <input v-model="compareSearch" type="search" aria-label="搜索对比标的" placeholder="搜索名称或代码" class="px-3 py-2 rounded-md border border-gold/30 bg-navy-bg text-gold" />
+        <p class="text-xs text-gold/70">最多选择3个；达到上限后可先移除已选标的。</p>
+        <p v-if="!compareOptions.length" class="text-sm text-gold/70">没有匹配的标的</p>
         <div v-for="g in compareOptions" :key="g.label">
           <div class="text-gold/60 text-xs mb-1">{{ g.label }}</div>
           <div class="flex flex-wrap gap-2">
@@ -257,6 +319,7 @@ onMounted(async () => {
               <input
                 type="checkbox"
                 class="accent-yellow-400"
+                :disabled="compareSymbols.length >= 3 && !compareSymbols.includes(item.symbol)"
                 :checked="compareSymbols.includes(item.symbol)"
                 @change="toggleCompare(item.symbol)"
               />
@@ -267,6 +330,14 @@ onMounted(async () => {
         </div>
       </div>
     </div>
+
+    <p v-if="compareLoading" role="status" class="text-gold text-sm">正在更新对比曲线…</p>
+    <div v-if="compareError" role="alert" class="text-red-400 text-sm">
+      {{ compareError }}
+      <button class="mode-button" @click="refreshCompare(compareSymbols, asOfDate || null)">重试对比</button>
+    </div>
+    <DrawdownChart :series="series" :compare-data="compareData.map(c => ({ ...c, label: allItems.find(i => i.symbol === c.symbol)?.name || c.symbol }))" />
+    <DrawdownEvents :events="events" />
 
     <!-- 自定义标的 + 手动录入：折叠 -->
     <details class="w-full max-w-2xl bg-navy-card/40 border border-gold/30 rounded-xl p-3">
@@ -293,33 +364,12 @@ onMounted(async () => {
             查询
           </button>
         </div>
+        <p v-if="customError" role="alert" class="text-red-400 text-sm">{{ customError }}</p>
+        <h2 class="text-gold font-bold">为 {{ selectedName }}（{{ selectedSymbol }}）录入收盘价</h2>
+        <p class="text-gold/70 text-xs">仅保存到本地；同一日期将替换已有值。至少两个交易日才能计算指标。</p>
         <ManualInput @submit="onManualSubmit" />
       </div>
     </details>
 
-    <div class="text-sm text-center min-h-[20px]" :class="statusError ? 'text-red-400' : 'text-gold'">
-      {{ status }}
-    </div>
-    <div class="text-[11px] text-gold/40 text-center max-w-[800px] break-all">
-      {{ debug }}
-    </div>
-
-    <MonitorSvg
-      v-if="metrics"
-      :title="selectedName + (isHistorical ? ' 历史快照' : ' 回撤与修复监控')"
-      :symbol-label="'代码 ' + selectedSymbol"
-      :metrics="metrics"
-      :volatility="volatility"
-      :recent-closes="recentCloses"
-      :source-note="sourceNote"
-      :max-drawdown-text="maxDrawdownText"
-      :theme="theme"
-      :vix="vix"
-      :loading="loading"
-      :events="events"
-    />
-
-    <DrawdownChart :series="series" :compare-data="compareData" />
-    <DrawdownEvents :events="events" />
   </div>
 </template>

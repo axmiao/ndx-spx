@@ -17,6 +17,29 @@ const props = defineProps({
   events: { type: Array, default: () => [] }
 })
 
+const cardDetails = computed(() => {
+  const m = props.metrics
+  const pct = v => v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+  const day = v => v == null ? '—' : `${v} 自然日`
+  const date = t => t == null ? '—' : new Date(t * 1000).toISOString().slice(0, 10)
+  const dev = n => m[`ma${n}`] > 0 ? (m.latestClose / m[`ma${n}`] - 1) * 100 : null
+  return [
+    [['本轮最深回撤', pct(m.currentMaxDrawdown)], ['样本期最深回撤', pct(-m.maxDrawdown5y)],
+     ['历史日分位', m.drawdownPercentile == null ? '样本不足' : `${m.drawdownPercentile.toFixed(1)}%`], ['分位样本', `${m.dailySampleCount ?? 0} 个交易日`]],
+    [['谷底反弹', pct(m.reboundPct)], ['本轮谷底日期', date(m.troughTimestamp)],
+     ['本轮谷底价格', m.troughClose == null ? '无未修复回撤' : fmtNum(m.troughClose)], ['谷底至峰值修复进度', pct(m.recoveryProgress)]],
+    [['谷底至今', day(m.daysSinceTrough)], ['峰值恢复中位数', day(m.medianTotalDays)],
+     ['谷底恢复中位数', day(m.medianRecoveryDays)], ['已修复 / 全部≥5%事件', `${m.recoveredCount ?? 0} / ${m.eventCount ?? 0}`]],
+    [['近1月 / 3月收益', `${pct(m.returns?.[1])} / ${pct(m.returns?.[3])}`], ['近1年 / YTD收益', `${pct(m.returns?.[12])} / ${pct(m.ytd)}`],
+     ['距50日 / 200日均线', `${pct(dev(50))} / ${pct(dev(200))}`], [props.vix ? `${props.vix.label} · ${props.vix.date}` : 'VIX / VXN', props.vix ? `${props.vix.value.toFixed(2)} · 日变动 ${pct(props.vix.changePct)}` : '不可用或不适用']]
+  ]
+})
+const CARD_HEIGHT = 280
+const CARD_GAP = 26
+const CARD_STEP = CARD_HEIGHT + CARD_GAP
+const CARD_TOP = 180
+const FOOTER_TOP = CARD_TOP + 4 * CARD_STEP
+const svgHeight = computed(() => FOOTER_TOP + 176)
 const svgRef = ref(null)
 const previewOpen = ref(false)
 const previewContainer = ref(null)
@@ -103,10 +126,9 @@ const sparkline = computed(() => {
 })
 const percentileText = computed(() => {
   const v = props.metrics.drawdownPercentile
-  const total = props.metrics.eventCount ?? 0
-  if (v == null || total === 0) return '当日回撤分位数：无历史事件'
-  const deeper = Math.round((v / 100) * total)
-  return `当日回撤分位数：${v.toFixed(2)}% (近5年 ${total} 次回撤中，当前比 ${deeper} 次更深)`
+  const total = props.metrics.dailySampleCount ?? 0
+  if (v == null) return '当前回撤历史日分位：样本不足（至少252个交易日）'
+  return `当前回撤历史日分位：${v.toFixed(1)}%（${total} 个交易日，严格小于当前深度的比例）`
 })
 
 const recoveryProgressText = computed(() => {
@@ -129,29 +151,23 @@ const recoveryRatio = computed(() => {
 
 // 本次回撤的修复进度：谷底 → 当前 → 峰值
 const recoveryScale = computed(() => {
-  const events = props.events || []
-  const lastOpen = [...events].reverse().find(e => !e.recovered)
   const h = Number(props.metrics.highPoint)
   const c = Number(props.metrics.latestClose)
-  if (!h || !c) return null
-
-  // 如果有未修复事件，用它的 peak/trough；否则用历史高点 + 当前价近似
-  const peak = lastOpen ? lastOpen.peakClose : h
-  const trough = lastOpen ? lastOpen.troughClose : c
-  if (!peak || !trough || peak <= trough) return null
-
-  const range = peak - trough
-  const progress = Math.min(Math.max((c - trough) / range, 0), 1) // 0–1
-  return { peak, trough, current: c, progress, gapPct: ((peak - c) / c) * 100 }
+  const trough = props.metrics.troughClose
+  if (!(h > 0) || !(c > 0) || trough == null || h <= trough) return null
+  const progress = Math.min(Math.max((c - trough) / (h - trough), 0), 1)
+  return { peak: h, trough, current: c, progress, gapPct: ((h - c) / c) * 100 }
 })
 
 const durationScale = computed(() => {
-  const closed = (props.events || []).filter(e => e.recovered && e.recoveryDays != null)
-  if (closed.length === 0) return null
-  const days = closed.map(e => e.recoveryDays).sort((a, b) => a - b)
+  const days = (props.events || []).filter(e => e.recovered && e.recoveryDate)
+    .map(e => (Date.parse(e.recoveryDate) - Date.parse(e.peakDate)) / 86400000)
+    .filter(d => Number.isFinite(d) && d >= 0).sort((a, b) => a - b)
+  if (!days.length) return null
   const min = days[0]
   const max = days[days.length - 1]
-  const median = days[Math.floor(days.length / 2)]
+  const mid = Math.floor(days.length / 2)
+  const median = days.length % 2 ? days[mid] : (days[mid - 1] + days[mid]) / 2
   const cur = Number(props.metrics.durationDays)
   const range = max - min || 1
   const pos = Math.min(Math.max((cur - min) / range, 0), 1)
@@ -210,7 +226,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <svg ref="svgRef" xmlns="http://www.w3.org/2000/svg" width="800" height="1240" viewBox="0 0 800 1240" class="block w-full h-auto">
+      <svg ref="svgRef" xmlns="http://www.w3.org/2000/svg" width="800" :height="svgHeight" :viewBox="`0 0 800 ${svgHeight}`" class="block w-full h-auto">
         <defs>
           <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" :stop-color="palette.bgFrom" />
@@ -220,7 +236,7 @@ onUnmounted(() => {
             <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#000000" flood-opacity="0.35" />
           </filter>
         </defs>
-        <rect width="800" height="1240" fill="url(#bg)" />
+        <rect width="800" :height="svgHeight" fill="url(#bg)" />
 
         <text x="400" y="78" text-anchor="middle" font-size="52" font-weight="bold" :fill="palette.text"
               font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ title }}</text>
@@ -232,13 +248,13 @@ onUnmounted(() => {
 
         <!-- 卡片 1：左文右图 -->
         <g filter="url(#shadow)">
-          <rect x="70" y="180" width="660" height="190" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
+          <rect x="70" y="180" width="660" :height="CARD_HEIGHT" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
 
           <!-- 左侧文字 -->
           <text x="260" y="248" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">当前回撤比例</text>
           <text x="260" y="303" text-anchor="middle" font-size="46" font-weight="bold" :fill="drawdownColor" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ drawdownText }}</text>
           <text x="260" y="340" text-anchor="middle" font-size="16" :fill="palette.textDim" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">
-            满量程 = 近5年最大回撤 {{ maxDd.toFixed(1) }}%
+            满量程 = 样本期最大回撤 {{ maxDd.toFixed(1) }}%
           </text>
 
           <!-- 右侧进度条 -->
@@ -254,11 +270,11 @@ onUnmounted(() => {
         </g>
 
         <!-- 卡片 2：左文右图 -->
-        <g filter="url(#shadow)">
-          <rect x="70" y="396" width="660" height="190" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
+        <g filter="url(#shadow)" :transform="`translate(0, ${CARD_STEP - 216})`">
+          <rect x="70" y="396" width="660" :height="CARD_HEIGHT" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
 
           <!-- 左侧文字 -->
-          <text x="260" y="464" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">涨回历史新高所需涨幅</text>
+          <text x="260" y="464" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">回到样本期高点所需涨幅</text>
           <text x="260" y="524" text-anchor="middle" font-size="46" font-weight="bold" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ recoveryText }}</text>
           <text v-if="recoveryScale" x="260" y="560" text-anchor="middle" font-size="16" :fill="palette.textDim" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">
             本次回撤：谷底 {{ fmtNum(recoveryScale.trough) }} → 峰值 {{ fmtNum(recoveryScale.peak) }}
@@ -293,11 +309,11 @@ onUnmounted(() => {
         </g>
 
         <!-- 卡片 3：左文右图 -->
-        <g filter="url(#shadow)">
-          <rect x="70" y="612" width="660" height="190" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
+        <g filter="url(#shadow)" :transform="`translate(0, ${2 * (CARD_STEP - 216)})`">
+          <rect x="70" y="612" width="660" :height="CARD_HEIGHT" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
 
           <!-- 左侧文字 -->
-          <text x="260" y="680" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">回撤持续天数</text>
+          <text x="260" y="680" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">距最近峰值时间</text>
           <text x="260" y="740" text-anchor="middle" font-size="46" font-weight="bold" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ durationText }}</text>
           <text
             v-if="durationScale"
@@ -308,7 +324,7 @@ onUnmounted(() => {
             :fill="palette.textDim"
             font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif"
           >
-            {{ durationScale.cur > durationScale.median ? '已超过历史中位数' : '短于历史中位数' }}
+            {{ durationScale.cur > durationScale.median ? '已超过历史峰值恢复中位数' : '短于历史峰值恢复中位数' }}
           </text>
 
           <!-- 右侧：历史持续天数刻度尺 -->
@@ -386,8 +402,8 @@ onUnmounted(() => {
         </g>
 
         <!-- 卡片 4：左文右图 -->
-        <g filter="url(#shadow)">
-          <rect x="70" y="828" width="660" height="190" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
+        <g filter="url(#shadow)" :transform="`translate(0, ${3 * (CARD_STEP - 216)})`">
+          <rect x="70" y="828" width="660" :height="CARD_HEIGHT" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
 
           <!-- 左侧文字 -->
           <text x="260" y="896" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">最新收盘价</text>
@@ -429,17 +445,27 @@ onUnmounted(() => {
           </g>
         </g>
 
+        <g v-for="(rows, cardIndex) in cardDetails" :key="cardIndex"
+           :transform="`translate(0, ${CARD_TOP + cardIndex * CARD_STEP})`"
+           font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">
+          <line x1="94" x2="706" y1="192" y2="192" :stroke="palette.grid" opacity="0.2" />
+          <g v-for="(row, i) in rows" :key="row[0]" :transform="`translate(${94 + (i % 2) * 320}, ${224 + Math.floor(i / 2) * 38})`">
+            <text x="0" y="0" font-size="12" :fill="palette.textDim">{{ row[0] }}</text>
+            <text x="292" y="0" text-anchor="end" font-size="13" font-weight="bold" :fill="palette.text">{{ row[1] }}</text>
+          </g>
+        </g>
+        <g :transform="`translate(0, ${FOOTER_TOP - 1038})`">
         <!-- 辅助指标条 -->
-        <rect x="70" y="1038" width="660" height="120" rx="14" :fill="palette.card" fill-opacity="0.35" :stroke="palette.border" stroke-width="1" stroke-opacity="0.5" />
-        <text x="400" y="1068" text-anchor="middle" font-size="17" :fill="palette.text" opacity="0.9" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ highText }}</text>
-        <text x="400" y="1096" text-anchor="middle" font-size="17" :fill="palette.text" opacity="0.9" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ percentileText }}</text>
-        <text x="400" y="1124" text-anchor="middle" font-size="17" :fill="palette.text" opacity="0.9" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">
-          YTD：{{ ytdText }}<template v-if="vixText"> ｜ {{ vixText }}</template>
-        </text>
-        <text x="400" y="1148" text-anchor="middle" font-size="15" :fill="palette.textDim" opacity="0.6" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ recoveryProgressText }} ｜ {{ maStateText }} </text>
+        <rect x="70" y="1038" width="660" height="82" rx="14" :fill="palette.card" fill-opacity="0.35" :stroke="palette.border" stroke-width="1" stroke-opacity="0.5" />
+        <text x="400" y="1068" text-anchor="middle" font-size="17" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ highText }}</text>
+        <text x="400" y="1100" text-anchor="middle" font-size="14" :fill="palette.textDim" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ sourceNote }}</text>
        
-        <line x1="120" y1="1178" x2="680" y2="1178" :stroke="palette.grid" stroke-width="1" opacity="0.25" />
-        <text x="400" y="1206" text-anchor="middle" font-size="13" :fill="palette.textDim" opacity="0.5" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">口径：历史新高按近5年日收盘价；回撤持续天数按自然日；仅供参考</text>
+        </g>
+        <g font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">
+          <text x="400" :y="svgHeight - 54" text-anchor="middle" font-size="13" :fill="palette.textDim">口径：样本最高收盘价；时间按自然日；—表示数据不足或不适用</text>
+          <text x="400" :y="svgHeight - 32" text-anchor="middle" font-size="13" :fill="palette.textDim">区间收益取目标日期当天或之前的交易日；恢复统计仅含已修复事件</text>
+          <text x="400" :y="svgHeight - 10" text-anchor="middle" font-size="13" :fill="palette.textDim">统计受样本截断影响，不用于预测恢复日期；VIX/VXN与历史波动率不同</text>
+        </g>
       </svg>
     </div>
 

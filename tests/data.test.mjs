@@ -2,14 +2,40 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
+import { extendedMetrics } from '../src/utils/extendedMetrics.js'
 import { normalizeBars, windowBars, sampleNote } from '../src/utils/bars.js'
+test('comparison failures report an error and finish loading', async () => {
+  const { data } = harness(async () => { throw new Error('offline') })
+  await data.refreshCompare(['AAPL'], null)
+  assert.equal(data.compareLoading.value, false)
+  assert.match(data.compareError.value, /AAPL/)
+})
+test('removed comparison disappears immediately', async () => {
+  const { data } = harness(async () => response(archive))
+  await data.refreshCompare(['AAPL'], null)
+  const clearing = data.refreshCompare([], null)
+  assert.equal(data.compareData.value.length, 0)
+  await clearing
+})
+test('same-symbol refresh preserves metrics until new data arrives', async () => {
+  let release
+  let delay = false
+  const pending = new Promise(resolve => { release = resolve })
+  const { data } = harness(async () => { if (delay) await pending; return response(archive) })
+  await data.refresh('AAPL')
+  delay = true
+  const updating = data.refresh('AAPL', null, [], true)
+  assert.equal(data.metrics.value.latestClose, 90)
+  release()
+  await updating
+})
 const ts = date => Date.parse(date + 'T00:00:00Z') / 1000
 function harness(fetch) {
   const storage = new Map()
   const source = readFileSync(new URL('../src/composables/useIndexData.js', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '').replaceAll('import.meta.env.VITE_WORKER_URL', 'undefined')
     .replaceAll('import.meta.env.BASE_URL', "'/ndx-spx/'").replace('export function useIndexData', 'function useIndexData')
-  const ctx = vm.createContext({ ref: value => ({ value }), normalizeBars, windowBars, sampleNote,
+  const ctx = vm.createContext({ ref: value => ({ value }), extendedMetrics, normalizeBars, windowBars, sampleNote,
     fmtDate: t => new Date(t * 1000).toISOString().slice(0, 10), fetch, AbortSignal, console,
     localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     alert: () => {} })

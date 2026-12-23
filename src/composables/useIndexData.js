@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { fmtDate } from '../utils/format'
+import { extendedMetrics } from '../utils/extendedMetrics.js'
 import { normalizeBars, windowBars, sampleNote } from '../utils/bars.js'
 
 const WORKER_URL = import.meta.env.VITE_WORKER_URL || 'https://ndx-proxy.bugvsdebug.workers.dev'
@@ -66,6 +67,7 @@ function detectDrawdownEvents(bars, threshold = 5) {
           troughClose: trough,
           depth: ((trough - peakBeforeDrawdown) / peakBeforeDrawdown) * 100,
           recovered: true,
+          recoveryDate: fmtDate(b.t),
           recoveryDays: Math.round((b.t - troughBar.t) / 86400)
         })
       }
@@ -100,6 +102,7 @@ function detectDrawdownEvents(bars, threshold = 5) {
           troughClose: trough,
           depth: ((trough - peakBeforeDrawdown) / peakBeforeDrawdown) * 100,
           recovered: true,
+          recoveryDate: fmtDate(b.t),
           recoveryDays: Math.round((b.t - troughBar.t) / 86400)
         })
         inDrawdown = false
@@ -352,7 +355,9 @@ export function useIndexData() {
     const recoveryProgress = calcRecoveryProgress(bars)
     const maState = calcMaState(bars)
 
-    const maxDrawdown5y = Math.abs(Math.min(...buildDrawdownSeries(bars).map(b => b.dd)))
+    const drawdownSeries = buildDrawdownSeries(bars)
+    const maxDrawdown5y = Math.abs(Math.min(...drawdownSeries.map(b => b.dd)))
+    const extra = extendedMetrics(bars, drawdownSeries, eventsForPercentile)
 
 
     return {
@@ -366,8 +371,9 @@ export function useIndexData() {
         ma200: maState.ma200,
         eventCount: eventsForPercentile.length,
         maxDrawdown5y,
+        ...extra,
       },
-      series: buildDrawdownSeries(bars),
+      series: drawdownSeries,
       events: eventsForPercentile,
       volatility: calcVolatility(bars),
       recentCloses: recent
@@ -385,18 +391,20 @@ export function useIndexData() {
   let requestId = 0
   let activeSymbol = '^NDX'
   let activeBars = []
-  async function refresh(symbol, asOfDate = null, compareSymbols = []) {
+  async function refresh(symbol, asOfDate = null, compareSymbols = [], preserve = false) {
     const id = ++requestId
     activeBars = symbol === activeSymbol ? activeBars : []
     activeSymbol = symbol
     compareSymbols = [...compareSymbols]
-    metrics.value = null
-    series.value = []
-    events.value = []
-    recentCloses.value = []
-    compareData.value = []
-    vix.value = null
-    sourceNote.value = ''
+    if (!preserve) {
+      metrics.value = null
+      series.value = []
+      events.value = []
+      recentCloses.value = []
+      compareData.value = []
+      vix.value = null
+      sourceNote.value = ''
+    }
     statusError.value = false
     isHistorical.value = !!asOfDate
     status.value = asOfDate
@@ -487,7 +495,14 @@ export function useIndexData() {
     }
   }
 
+  const compareLoading = ref(false)
+  const compareError = ref('')
+  let compareRequestId = 0
   async function loadCompare(compareSymbols, asOfDate, id) {
+    const compareId = ++compareRequestId
+    compareError.value = ''
+    compareData.value = compareData.value.filter(c => compareSymbols.includes(c.symbol))
+    compareLoading.value = compareSymbols.length > 0
     if (!compareSymbols || compareSymbols.length === 0) {
       compareData.value = []
       return
@@ -499,13 +514,19 @@ export function useIndexData() {
           try { cb = await fetchFromArchive(s) }
           catch { cb = (await fetchBars(s, asOfDate)).bars }
           cb = windowBars(cb, asOfDate)
+          if (cb.length < 2) throw new Error('对比数据不足')
           return { symbol: s, label: s, series: buildDrawdownSeries(cb) }
         } catch {
           return null
         }
       })
     )
-    if (id === requestId) compareData.value = results.filter(Boolean)
+    if (id === requestId && compareId === compareRequestId) {
+      compareData.value = results.filter(Boolean)
+      compareLoading.value = false
+      const failed = compareSymbols.filter(s => !results.some(r => r?.symbol === s))
+      compareError.value = failed.length ? `无法获取对比数据：${failed.join('、')}，请重试。` : ''
+    }
   }
 
   function applyManual({ date, close }, symbol) {
@@ -544,7 +565,8 @@ export function useIndexData() {
   return {
     metrics, series, events, volatility, recentCloses, compareData, vix,
     status, statusError, debug, sourceNote, isHistorical,
-    refresh, applyManual,
-    invalidate: () => { ++requestId }
+    refresh, applyManual, compareLoading, compareError,
+    refreshCompare: (symbols, date) => loadCompare([...symbols], date, requestId),
+    invalidate: () => { ++requestId; ++compareRequestId; compareLoading.value = false }
   }
 }

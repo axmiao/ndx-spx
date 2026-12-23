@@ -11,9 +11,29 @@ body,
   min-height: 100vh;
 }
 
+:root { --surface-rgb: 10, 22, 40; --card-rgb: 26, 58, 107; --ink-rgb: 255, 215, 0; --page-bg: linear-gradient(135deg, #0a1628, #1a3a6b); }
+:root[data-theme="light"] { --surface-rgb: 243, 245, 248; --card-rgb: 230, 237, 245; --ink-rgb: 37, 54, 74; --page-bg: #f3f5f8; }
 body {
-  background: linear-gradient(135deg, #0a1628 0%, #1a3a6b 100%);
+  background: var(--page-bg);
   font-family: "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
-  color: #FFD700;
+  color: rgb(var(--ink-rgb));
   font-variant-numeric: tabular-nums;
 }
+
+.result-placeholder {
+  aspect-ratio: 800 / 1240;
+  border-radius: 16px;
+  border: 1px solid rgba(var(--ink-rgb), .25);
+  background: rgba(var(--card-rgb), .35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+.mode-button { min-height: 44px; padding: 8px 16px; border: 1px solid currentColor; border-radius: 8px; }
+.mode-button[aria-pressed="true"] { background: #FFD700; color: #0a1628; }
+button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
+button, summary { touch-action: manipulation; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+html[data-theme="light"] .mode-button[aria-pressed="true"] { background: #25364a; color: #fff; }

@@ -5,10 +5,10 @@ export default defineConfig({
     extend: {
       colors: {
         navy: {
-          bg: '#0a1628',
-          card: '#1a3a6b'
+          bg: 'rgba(var(--surface-rgb), 1)',
+          card: 'rgba(var(--card-rgb), 1)'
         },
-        gold: '#FFD700'
+        gold: 'rgba(var(--ink-rgb), 1)'
       }
     }
   }

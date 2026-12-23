@@ -17,7 +17,7 @@ defineProps({
             <th class="text-left py-1 pr-2">峰值</th>
             <th class="text-left py-1 pr-2">谷底</th>
             <th class="text-right py-1 pr-2">深度</th>
-            <th class="text-right py-1 pr-2">修复天数</th>
+            <th class="text-right py-1 pr-2">谷底至恢复天数</th>
           </tr>
         </thead>
         <tbody>
