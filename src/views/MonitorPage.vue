@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import IndexSelector from '../components/IndexSelector.vue'
 import MonitorSvg from '../components/MonitorSvg.vue'
 import ManualInput from '../components/ManualInput.vue'
@@ -13,7 +13,7 @@ const { categories, loading: listLoading, load } = useIndexList()
 const {
   metrics, series, events, volatility, recentCloses, compareData, vix,
   status, statusError, debug, sourceNote, isHistorical,
-  refresh, applyManual
+  refresh, applyManual, invalidate
 } = useIndexData()
 
 const selectedSymbol = ref('^NDX')
@@ -94,6 +94,7 @@ function removeCompare(symbol) {
 function clearCompare() {
   compareSymbols.value = []
   compareData.value = []
+  scheduleRefresh()
 }
 
 function onAddCustom() {
@@ -117,18 +118,25 @@ function onAddCustom() {
 
 let refreshTimer = null
 function scheduleRefresh() {
+  invalidate()
+  ++refreshVersion
+  metrics.value = null
+  loading.value = true
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => doRefresh(), 300)
 }
 
+let refreshVersion = 0
 async function doRefresh() {
+  const version = ++refreshVersion
   loading.value = true
   try {
     await refresh(selectedSymbol.value, asOfDate.value || null, compareSymbols.value)
   } finally {
-    loading.value = false
+    if (version === refreshVersion) loading.value = false
   }
 }
+onUnmounted(() => { clearTimeout(refreshTimer); invalidate() })
 
 function onSymbolChange() {
   compareSymbols.value = compareSymbols.value.filter(s => s !== selectedSymbol.value)
@@ -145,7 +153,11 @@ function onBackToLatest() {
 }
 
 function onManualSubmit(payload) {
-  applyManual(payload)
+  clearTimeout(refreshTimer)
+  ++refreshVersion
+  invalidate()
+  loading.value = false
+  applyManual(payload, selectedSymbol.value)
 }
 
 watch(asOfDate, () => scheduleRefresh())
@@ -293,6 +305,7 @@ onMounted(async () => {
     </div>
 
     <MonitorSvg
+      v-if="metrics"
       :title="selectedName + (isHistorical ? ' 历史快照' : ' 回撤与修复监控')"
       :symbol-label="'代码 ' + selectedSymbol"
       :metrics="metrics"

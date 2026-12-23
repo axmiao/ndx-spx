@@ -1,18 +1,22 @@
 import { ref } from 'vue'
 import { fmtDate } from '../utils/format'
+import { normalizeBars, windowBars, sampleNote } from '../utils/bars.js'
 
-const WORKER_URL = 'https://ndx-proxy.bugvsdebug.workers.dev'
+const WORKER_URL = import.meta.env.VITE_WORKER_URL || 'https://ndx-proxy.bugvsdebug.workers.dev'
 const RANGE = '5y'
 const INTERVAL = '1d'
-const CACHE_KEY = 'index_bars_v1'
-const ARCHIVE_BASE = '/ndx-spx/archive'
+const CACHE_KEY = 'index_bars_v2_'
+const ARCHIVE_BASE = `${import.meta.env.BASE_URL}archive`
 const VIX_CACHE_PREFIX = 'vix_cache_v1_'
 
-function loadCache() {
-  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]') } catch { return [] }
+function loadCache(symbol) {
+  try { return normalizeBars(JSON.parse(localStorage.getItem(CACHE_KEY + symbol) || '[]')) } catch { return [] }
 }
-function saveCache(bars) {
-  localStorage.setItem(CACHE_KEY, JSON.stringify(bars))
+function saveCache(symbol, bars) {
+  try { localStorage.setItem(CACHE_KEY + symbol, JSON.stringify(normalizeBars(bars))) } catch {}
+}
+async function fetchWithTimeout(url) {
+  return fetch(url, { signal: AbortSignal.timeout(15000) })
 }
 
 function loadVixCache(symbol) {
@@ -26,12 +30,12 @@ function clearVixCache(symbol) {
 }
 
 function calcYtd(bars) {
-  if (!bars || bars.length < 2) return 0
+  if (!bars || bars.length < 2) return null
   const last = bars[bars.length - 1]
   const lastYear = new Date(last.t * 1000).getUTCFullYear()
-  const firstOfYear = bars.find(b => new Date(b.t * 1000).getUTCFullYear() === lastYear)
-  if (!firstOfYear || firstOfYear.c <= 0) return 0
-  return ((last.c - firstOfYear.c) / firstOfYear.c) * 100
+  const baseline = bars.findLast(b => new Date(b.t * 1000).getUTCFullYear() < lastYear)
+  if (!baseline || baseline.c <= 0) return null
+  return ((last.c - baseline.c) / baseline.c) * 100
 }
 
 function buildDrawdownSeries(bars) {
@@ -157,7 +161,6 @@ function calcDrawdownPercentile(currentDrawdown, events) {
   if (closed.length === 0) return null
   const depths = closed.map(e => Math.abs(e.depth)).sort((a, b) => a - b)
   const cur = Math.abs(currentDrawdown)
-  console.log(11, cur)
   const lighter = depths.filter(d => d < cur).length
   return (lighter / depths.length) * 100
 }
@@ -202,18 +205,20 @@ function vixSymbolFor(symbol) {
   return null
 }
 
-async function fetchVix(symbol) {
+async function fetchVix(symbol, asOfDate) {
   const cfg = vixSymbolFor(symbol)
   if (!cfg) return null
 
   // 1) 归档优先
   try {
-    const resp = await fetch(`${ARCHIVE_BASE}/${cfg.label}.json`)
+    const resp = await fetchWithTimeout(`${ARCHIVE_BASE}/${cfg.label}.json`)
     if (resp.ok) {
       const json = await resp.json()
       if (Array.isArray(json) && json.length >= 2) {
-        const last = json[json.length - 1]
-        const prev = json[json.length - 2]
+        const eligible = json.filter(b => !asOfDate || b.date <= asOfDate).sort((a, b) => a.date.localeCompare(b.date))
+        if (eligible.length < 2) return null
+        const last = eligible[eligible.length - 1]
+        const prev = eligible[eligible.length - 2]
         if (last.close > 0 && prev.close > 0) {
           return {
             label: cfg.label,
@@ -227,10 +232,11 @@ async function fetchVix(symbol) {
     }
   } catch {}
 
+  if (asOfDate) return null
   // 2) Worker 实时
   const target = `https://query1.finance.yahoo.com/v8/finance/chart/${cfg.code}?range=1mo&interval=1d`
   const proxyUrl = `${WORKER_URL}?url=${encodeURIComponent(target)}`
-  const resp = await fetch(proxyUrl)
+  const resp = await fetchWithTimeout(proxyUrl)
   if (!resp.ok) throw new Error('波动率指数 HTTP ' + resp.status)
   const json = await resp.json()
   const result = json?.chart?.result?.[0]
@@ -279,7 +285,7 @@ export function useIndexData() {
   async function fetchBars(symbol, asOfDate) {
     const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${RANGE}&interval=${INTERVAL}`
     const proxyUrl = `${WORKER_URL}?url=${encodeURIComponent(target)}`
-    const resp = await fetch(proxyUrl)
+    const resp = await fetchWithTimeout(proxyUrl)
     if (!resp.ok) throw new Error('Worker 返回 HTTP ' + resp.status)
     const json = await resp.json()
     const result = json?.chart?.result?.[0]
@@ -309,7 +315,7 @@ export function useIndexData() {
 
   async function fetchFromArchive(symbol) {
     const code = symbol.replace('^', '')
-    const resp = await fetch(`${ARCHIVE_BASE}/${code}.json`)
+    const resp = await fetchWithTimeout(`${ARCHIVE_BASE}/${code}.json`)
     if (!resp.ok) throw new Error('归档不存在')
     const json = await resp.json()
     if (!Array.isArray(json) || json.length < 2) throw new Error('归档数据不足')
@@ -323,19 +329,9 @@ export function useIndexData() {
     let highPoint = -Infinity, highBar = null
     for (const b of bars) if (b.c > highPoint) { highPoint = b.c; highBar = b }
 
-    let highDate = fmtDate(highBar.t)
-    if (!asOfDate && meta?.fiftyTwoWeekHigh &&
-        Math.abs(highPoint - meta.fiftyTwoWeekHigh) / meta.fiftyTwoWeekHigh > 0.05) {
-      highPoint = meta.fiftyTwoWeekHigh
-      highDate = '近52周'
-    }
-
-    let latestClose = bars[bars.length - 1].c
-    let latestDate = fmtDate(bars[bars.length - 1].t)
-    if (!asOfDate && meta?.regularMarketPrice &&
-        Math.abs(latestClose - meta.regularMarketPrice) / meta.regularMarketPrice > 0.01) {
-      latestClose = meta.regularMarketPrice
-    }
+    const highDate = fmtDate(highBar.t)
+    const latestClose = bars[bars.length - 1].c
+    const latestDate = fmtDate(bars[bars.length - 1].t)
 
     const prevClose = bars.length >= 2 ? bars[bars.length - 2].c : latestClose
     const drawdown = ((latestClose - highPoint) / highPoint) * 100
@@ -356,9 +352,7 @@ export function useIndexData() {
     const recoveryProgress = calcRecoveryProgress(bars)
     const maState = calcMaState(bars)
 
-    const maxDrawdown5y = eventsForPercentile.length
-      ? Math.max(...eventsForPercentile.map(e => Math.abs(e.depth)))
-      : 0
+    const maxDrawdown5y = Math.abs(Math.min(...buildDrawdownSeries(bars).map(b => b.dd)))
 
 
     return {
@@ -388,7 +382,21 @@ export function useIndexData() {
     recentCloses.value = result.recentCloses
   }
 
+  let requestId = 0
+  let activeSymbol = '^NDX'
+  let activeBars = []
   async function refresh(symbol, asOfDate = null, compareSymbols = []) {
+    const id = ++requestId
+    activeBars = symbol === activeSymbol ? activeBars : []
+    activeSymbol = symbol
+    compareSymbols = [...compareSymbols]
+    metrics.value = null
+    series.value = []
+    events.value = []
+    recentCloses.value = []
+    compareData.value = []
+    vix.value = null
+    sourceNote.value = ''
     statusError.value = false
     isHistorical.value = !!asOfDate
     status.value = asOfDate
@@ -399,30 +407,38 @@ export function useIndexData() {
     // VIX/VXN 并行获取，不阻塞主流程
     const vixPromise = (async () => {
       try {
-        const fresh = await fetchVix(symbol)
+        const fresh = await fetchVix(symbol, asOfDate)
+        if (id !== requestId) return
         if (fresh) {
           vix.value = fresh
-          saveVixCache(symbol, fresh)
+          if (!asOfDate) saveVixCache(symbol, fresh)
         } else {
           vix.value = null
-          clearVixCache(symbol)
+          if (!asOfDate) clearVixCache(symbol)
         }
       } catch {
-        const cached = loadVixCache(symbol)
+        if (id !== requestId) return
+        const cached = asOfDate ? null : loadVixCache(symbol)
         vix.value = cached || null
       }
     })()
 
-    // 非历史模式：优先读归档
-    if (!asOfDate) {
+    // 归档优先，历史快照在同一序列上截取
+    {
       try {
-        const archiveBars = await fetchFromArchive(symbol)
-        const result = computeAll(archiveBars, null, null)
+        const archiveBars = windowBars(await fetchFromArchive(symbol), asOfDate)
+        if (archiveBars.length < 2) throw new Error('归档有效数据不足')
+        if (id !== requestId) return
+        const result = computeAll(archiveBars, null, asOfDate)
+        activeBars = archiveBars
+        if (!asOfDate) saveCache(symbol, archiveBars)
         applyResult(result)
         sourceNote.value = '数据来源：每日归档（GitHub Actions 自动快照）'
-        status.value = `✅ 已读取归档，数据截止 ${result.metrics.latestDate}`
-        debug.value = `归档 ${archiveBars.length} 条`
-        await loadCompare(compareSymbols, asOfDate)
+        const stale = !asOfDate && Date.now() - archiveBars.at(-1).t * 1000 > 4 * 86400000
+        status.value = `${stale ? '⚠️ 归档可能已过期' : '✅ 已读取归档'}，数据截止 ${result.metrics.latestDate}`
+        statusError.value = stale
+        debug.value = sampleNote(archiveBars)
+        await loadCompare(compareSymbols, asOfDate, id)
         await vixPromise
         return
       } catch (e) {
@@ -432,26 +448,32 @@ export function useIndexData() {
 
     // Worker 实时（历史模式或归档失败）
     try {
-      const { bars, meta, rawCount } = await fetchBars(symbol, asOfDate)
+      const { bars: fetched, meta, rawCount } = await fetchBars(symbol, asOfDate)
+      if (id !== requestId) return
+      const bars = windowBars(fetched, asOfDate)
+      if (bars.length < 2) throw new Error('有效数据不足')
+      activeBars = bars
+      if (!asOfDate) saveCache(symbol, bars)
       const result = computeAll(bars, meta, asOfDate)
       applyResult(result)
       sourceNote.value = asOfDate
         ? `数据来源：Yahoo Finance（截至 ${asOfDate} 的历史快照）`
         : '数据来源：Yahoo Finance（近5年日线，经 Worker 代理）'
       status.value = `✅ ${asOfDate ? '历史快照' : '自动更新'}成功，数据截止 ${result.metrics.latestDate}`
-      debug.value = `原始 ${rawCount} 条，有效 ${bars.length} 条；回撤事件 ${result.events.length} 个`
-      await loadCompare(compareSymbols, asOfDate)
+      debug.value = sampleNote(bars)
+      await loadCompare(compareSymbols, asOfDate, id)
       await vixPromise
     } catch (e) {
+      if (id !== requestId) return
       console.warn('获取失败：', e.message)
-      const bars = loadCache()
+      const bars = loadCache(symbol)
       if (bars.length >= 2) {
-        const sorted = bars.slice().sort((a, b) => a.date.localeCompare(b.date))
-        const mapped = sorted.map(b => ({ t: new Date(b.date).getTime() / 1000, c: b.close }))
-        const filtered = asOfDate ? mapped.filter(b => fmtDate(b.t) <= asOfDate) : mapped
+        const filtered = windowBars(bars, asOfDate)
         if (filtered.length >= 2) {
+          activeBars = filtered
           const result = computeAll(filtered, null, asOfDate)
           applyResult(result)
+          debug.value = sampleNote(filtered)
           sourceNote.value = '数据来源：本地缓存'
           statusError.value = true
           status.value = `⚠️ 获取失败（${e.message}），已用本地缓存。`
@@ -465,7 +487,7 @@ export function useIndexData() {
     }
   }
 
-  async function loadCompare(compareSymbols, asOfDate) {
+  async function loadCompare(compareSymbols, asOfDate, id) {
     if (!compareSymbols || compareSymbols.length === 0) {
       compareData.value = []
       return
@@ -473,25 +495,46 @@ export function useIndexData() {
     const results = await Promise.all(
       compareSymbols.map(async (s) => {
         try {
-          const { bars: cb } = await fetchBars(s, asOfDate)
+          let cb
+          try { cb = await fetchFromArchive(s) }
+          catch { cb = (await fetchBars(s, asOfDate)).bars }
+          cb = windowBars(cb, asOfDate)
           return { symbol: s, label: s, series: buildDrawdownSeries(cb) }
         } catch {
           return null
         }
       })
     )
-    compareData.value = results.filter(Boolean)
+    if (id === requestId) compareData.value = results.filter(Boolean)
   }
 
-  function applyManual({ date, close }) {
+  function applyManual({ date, close }, symbol) {
+    ++requestId
+    if (symbol !== activeSymbol) activeBars = []
+    activeSymbol = symbol
     if (!date || !isFinite(close) || close <= 0) { alert('请输入有效日期和收盘价'); return }
-    const bars = loadCache().filter(b => b.date !== date)
-    bars.push({ date, close })
-    bars.sort((a, b) => a.date.localeCompare(b.date))
-    saveCache(bars)
-    const mapped = bars.map(b => ({ t: new Date(b.date).getTime() / 1000, c: b.close }))
+    const t = Date.parse(date + 'T00:00:00Z') / 1000
+    if (!Number.isFinite(t)) { alert('请输入有效日期'); return }
+    const bars = normalizeBars([...loadCache(activeSymbol), ...activeBars]).filter(b => b.t !== t)
+    bars.push({ t, c: Number(close) })
+    const mapped = windowBars(bars)
+    if (mapped.length < 2) {
+      saveCache(symbol, mapped)
+      activeBars = mapped
+      metrics.value = null
+      series.value = []; events.value = []; compareData.value = []; vix.value = null
+      statusError.value = false
+      isHistorical.value = false
+      status.value = '已保存，至少需要两个交易日才能计算指标'
+      return
+    }
+    saveCache(activeSymbol, mapped)
+    activeBars = mapped
+    compareData.value = []
+    vix.value = null
     const result = computeAll(mapped, null, null)
     applyResult(result)
+    debug.value = sampleNote(mapped)
     sourceNote.value = '数据来源：手动录入'
     statusError.value = false
     isHistorical.value = false
@@ -501,6 +544,7 @@ export function useIndexData() {
   return {
     metrics, series, events, volatility, recentCloses, compareData, vix,
     status, statusError, debug, sourceNote, isHistorical,
-    refresh, applyManual
+    refresh, applyManual,
+    invalidate: () => { ++requestId }
   }
 }

@@ -65,11 +65,12 @@ const durationText = computed(() => props.metrics.durationDays + ' 天')
 const latestText = computed(() => fmtNum(props.metrics.latestClose))
 const dailyText = computed(() => '日涨跌 ' + fmtPct(props.metrics.dailyChangePct))
 const ytdText = computed(() => {
+  if (props.metrics.ytd == null) return '数据不足'
   const v = Number(props.metrics.ytd)
   return (v >= 0 ? '+' : '') + v.toFixed(2) + '%'
 })
 const highText = computed(
-  () => '历史收盘最高点 ' + fmtNum(props.metrics.highPoint) + '（' + props.metrics.highDate + '）'
+  () => '样本期最高收盘价 ' + fmtNum(props.metrics.highPoint) + '（' + props.metrics.highDate + '）'
 )
 
 const vixText = computed(() => {
