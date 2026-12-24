@@ -23,6 +23,9 @@ export function extendedMetrics(bars, series, events) {
     const i = Math.floor(values.length / 2)
     return values.length % 2 ? values[i] : (values[i - 1] + values[i]) / 2
   }
+  const recoveryDays = closed.map(e => e.recoveryDays).filter(d => Number.isFinite(d) && d >= 0)
+  const totalDays = closed.map(e => (Date.parse(e.recoveryDate) - Date.parse(e.peakDate)) / 86400000)
+    .filter(d => Number.isFinite(d) && d >= 0)
   return {
     durationDays: Math.round((last.t - peak.t) / 86400),
     drawdownPercentile: series.length >= 252 ? series.filter(b => Math.abs(b.dd) < Math.abs(series.at(-1).dd)).length / series.length * 100 : null,
@@ -34,7 +37,9 @@ export function extendedMetrics(bars, series, events) {
     recoveryProgress: trough ? (last.c - trough.c) / (peak.c - trough.c) * 100 : null,
     returns,
     recoveredCount: closed.length,
-    medianRecoveryDays: median(closed.map(e => e.recoveryDays)),
-    medianTotalDays: median(closed.map(e => (Date.parse(e.recoveryDate) - Date.parse(e.peakDate)) / 86400000).filter(Number.isFinite)),
+    medianRecoveryDays: median(recoveryDays),
+    medianTotalDays: median(totalDays),
+    maxRecoveryDays: recoveryDays.length ? Math.max(...recoveryDays) : null,
+    maxTotalDays: totalDays.length ? Math.max(...totalDays) : null,
   }
 }

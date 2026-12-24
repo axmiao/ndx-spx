@@ -24,12 +24,13 @@ const cardDetails = computed(() => {
   const date = t => t == null ? '—' : new Date(t * 1000).toISOString().slice(0, 10)
   const dev = n => m[`ma${n}`] > 0 ? (m.latestClose / m[`ma${n}`] - 1) * 100 : null
   return [
-    [['本轮最深回撤', pct(m.currentMaxDrawdown)], ['样本期最深回撤', pct(-m.maxDrawdown5y)],
+    [['本轮最深回撤', pct(m.currentMaxDrawdown)], ['5年内最深回撤', pct(-m.maxDrawdown5y)],
      ['历史日分位', m.drawdownPercentile == null ? '样本不足' : `${m.drawdownPercentile.toFixed(1)}%`], ['分位样本', `${m.dailySampleCount ?? 0} 个交易日`]],
     [['谷底反弹', pct(m.reboundPct)], ['本轮谷底日期', date(m.troughTimestamp)],
      ['本轮谷底价格', m.troughClose == null ? '无未修复回撤' : fmtNum(m.troughClose)], ['谷底至峰值修复进度', pct(m.recoveryProgress)]],
     [['谷底至今', day(m.daysSinceTrough)], ['峰值恢复中位数', day(m.medianTotalDays)],
-     ['谷底恢复中位数', day(m.medianRecoveryDays)], ['已修复 / 全部≥5%事件', `${m.recoveredCount ?? 0} / ${m.eventCount ?? 0}`]],
+     ['谷底恢复中位数', day(m.medianRecoveryDays)], ['已修复 / 全部≥5%事件', `${m.recoveredCount ?? 0} / ${m.eventCount ?? 0}`],
+     ['谷底恢复最长', day(m.maxRecoveryDays)], ['峰值恢复最长', day(m.maxTotalDays)]],
     [['近1月 / 3月收益', `${pct(m.returns?.[1])} / ${pct(m.returns?.[3])}`], ['近1年 / YTD收益', `${pct(m.returns?.[12])} / ${pct(m.ytd)}`],
      ['距50日 / 200日均线', `${pct(dev(50))} / ${pct(dev(200))}`], [props.vix ? `${props.vix.label} · ${props.vix.date}` : 'VIX / VXN', props.vix ? `${props.vix.value.toFixed(2)} · 日变动 ${pct(props.vix.changePct)}` : '不可用或不适用']]
   ]
@@ -38,7 +39,8 @@ const CARD_HEIGHT = 280
 const CARD_GAP = 26
 const CARD_STEP = CARD_HEIGHT + CARD_GAP
 const CARD_TOP = 180
-const FOOTER_TOP = CARD_TOP + 4 * CARD_STEP
+const CARD_EXTRA = 38 // 卡片三新增一行补充指标
+const FOOTER_TOP = CARD_TOP + 4 * CARD_STEP + CARD_EXTRA
 const svgHeight = computed(() => FOOTER_TOP + 176)
 const svgRef = ref(null)
 const previewOpen = ref(false)
@@ -164,14 +166,19 @@ const durationScale = computed(() => {
     .map(e => (Date.parse(e.recoveryDate) - Date.parse(e.peakDate)) / 86400000)
     .filter(d => Number.isFinite(d) && d >= 0).sort((a, b) => a - b)
   if (!days.length) return null
-  const min = days[0]
-  const max = days[days.length - 1]
   const mid = Math.floor(days.length / 2)
   const median = days.length % 2 ? days[mid] : (days[mid - 1] + days[mid]) / 2
   const cur = Number(props.metrics.durationDays)
-  const range = max - min || 1
-  const pos = Math.min(Math.max((cur - min) / range, 0), 1)
-  return { days, min, max, median, cur, pos }
+  if (!Number.isFinite(cur) || cur < 0) return null
+  // 历史已修复事件的最长时长为固定 100%，不随本次时长变化。
+  const max = days[days.length - 1]
+  if (max <= 0) return null
+  const currentPct = cur / max * 100
+  return {
+    median, cur, max, currentPct,
+    currentWidth: Math.min(currentPct, 100) / 100 * 260,
+    medianWidth: median / max * 260,
+  }
 })
 
 defineExpose({ svgRef })
@@ -258,14 +265,15 @@ onUnmounted(() => {
           </text>
 
           <!-- 右侧进度条 -->
-          <g :transform="`translate(420, 275)`">
-            <rect x="0" y="0" width="260" height="10" rx="5" :fill="palette.grid" opacity="0.15" />
-            <rect x="0" y="0" :width="ddBarWidth" height="10" rx="5" :fill="drawdownColor" />
+          <g transform="translate(420, 290)">
+            <rect x="0" y="-16" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
+            <rect x="0" y="-16" :width="ddBarWidth" height="32" rx="8" :fill="drawdownColor" opacity="0.3" />
+            <text x="130" y="1" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">当前回撤 {{ drawdownText }}</text>
             <g v-for="t in ddTicks" :key="t">
-              <line :x1="(t / maxDd) * 260" y1="-4" :x2="(t / maxDd) * 260" y2="14" :stroke="palette.grid" stroke-width="1" opacity="0.4" />
+              <line :x1="(t / maxDd) * 260" y1="18" :x2="(t / maxDd) * 260" y2="22" :stroke="palette.grid" stroke-width="1" opacity="0.4" />
               <text :x="(t / maxDd) * 260" y="28" text-anchor="middle" font-size="16" :fill="palette.textDim" >{{ t }}%</text>
             </g>
-            <text x="0" y="-12" font-size="16" :fill="palette.textDim" >回撤深度</text>
+            <text x="0" y="-28" font-size="16" :fill="palette.textDim" >回撤深度</text>
           </g>
         </g>
 
@@ -281,25 +289,18 @@ onUnmounted(() => {
           </text>
 
           <!-- 右侧：本次回撤修复进度（谷底 → 当前 → 峰值） -->
-          <g v-if="recoveryScale" :transform="`translate(430, 470)`">
-            <!-- 轨道：谷底到峰值 -->
-            <line x1="0" y1="0" x2="260" y2="0" :stroke="palette.grid" stroke-width="2" opacity="0.2" />
-            <!-- 已修复部分：谷底到当前 -->
-            <line x1="0" y1="0" :x2="recoveryScale.progress * 260" y2="0" :stroke="palette.accent" stroke-width="4" />
-            <!-- 未修复部分：当前到峰值 -->
-            <line :x1="recoveryScale.progress * 260" y1="0" x2="260" y2="0" :stroke="drawdownColor" stroke-width="4" opacity="0.35" />
-
-            <!-- 三个节点 -->
-            <circle cx="0" cy="0" r="5" :fill="palette.textDim" />
-            <circle :cx="recoveryScale.progress * 260" cy="0" r="6" :fill="drawdownColor" />
-            <circle cx="260" cy="0" r="5" :fill="palette.textDim" />
+          <g v-if="recoveryScale" transform="translate(430, 497)">
+            <!-- 加高进度条，将百分比固定在条内中央，避免低进度时文字溢出 -->
+            <rect x="0" y="-16" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
+            <rect x="0" y="-16" :width="recoveryScale.progress * 260" height="32" rx="8" :fill="palette.accent" opacity="0.3" />
+            <line :x1="recoveryScale.progress * 260" y1="-16" :x2="recoveryScale.progress * 260" y2="16" :stroke="palette.accent" stroke-width="2" />
 
             <!-- 标签 -->
-            <text x="0" y="-14" text-anchor="middle" font-size="16" :fill="palette.textDim" >谷底</text>
-            <text x="260" y="-14" text-anchor="end" font-size="16" :fill="palette.textDim" >峰值</text>
+            <text x="0" y="-28" text-anchor="start" font-size="16" :fill="palette.textDim" >谷底</text>
+            <text x="260" y="-28" text-anchor="end" font-size="16" :fill="palette.textDim" >峰值</text>
 
-            <!-- 进度文字 -->
-            <text :x="recoveryScale.progress * 260 + 20" y="26" text-anchor="middle" font-size="16" :fill="palette.text">
+            <!-- 百分比不随进度位置移动，0% 与 100% 均完整显示 -->
+            <text x="130" y="1" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">
               已修复 {{ (recoveryScale.progress * 100).toFixed(0) }}%
             </text>
             <text x="130" y="46" text-anchor="middle" font-size="16" :fill="palette.textDim" >
@@ -310,10 +311,10 @@ onUnmounted(() => {
 
         <!-- 卡片 3：左文右图 -->
         <g filter="url(#shadow)" :transform="`translate(0, ${2 * (CARD_STEP - 216)})`">
-          <rect x="70" y="612" width="660" :height="CARD_HEIGHT" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
+          <rect x="70" y="612" width="660" :height="CARD_HEIGHT + CARD_EXTRA" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
 
           <!-- 左侧文字 -->
-          <text x="260" y="680" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">距最近峰值时间</text>
+          <text x="260" y="680" text-anchor="middle" font-size="24" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">本次回撤持续时间</text>
           <text x="260" y="740" text-anchor="middle" font-size="46" font-weight="bold" :fill="palette.text" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ durationText }}</text>
           <text
             v-if="durationScale"
@@ -324,85 +325,40 @@ onUnmounted(() => {
             :fill="palette.textDim"
             font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif"
           >
-            {{ durationScale.cur > durationScale.median ? '已超过历史峰值恢复中位数' : '短于历史峰值恢复中位数' }}
+            从最近一次高点起算 · 自然日
           </text>
 
-          <!-- 右侧：历史持续天数刻度尺 -->
-          <g v-if="durationScale" :transform="`translate(430, 700)`">
-            <!-- 轨道 -->
-            <line x1="0" y1="0" x2="260" y2="0" :stroke="palette.grid" stroke-width="2" opacity="0.2" />
+          <!-- 右侧：共用零起点的时长对比，标签不随条长移动 -->
+          <g transform="translate(430, 648)" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">
+            <template v-if="durationScale">
+              <text x="0" y="0" font-size="17" :fill="palette.text">本次已持续</text>
+              <text x="260" y="0" text-anchor="end" font-size="18" font-weight="bold" :fill="palette.text">{{ durationScale.cur }} 天</text>
+              <rect x="0" y="12" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
+              <rect x="0" y="12" :width="durationScale.currentWidth" height="32" rx="8" :fill="drawdownColor" opacity="0.3">
+                <title>本次回撤已持续 {{ durationScale.cur }} 个自然日，从最近一次高点起算</title>
+              </rect>
+              <text x="130" y="29" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">{{ durationScale.currentPct.toFixed(1) }}%{{ durationScale.currentPct > 100 ? '（已超出）' : '' }}</text>
 
-            <!-- 历史已修复回撤的持续天数，用灰点标出 -->
-            <circle
-              v-for="(d, i) in durationScale.days"
-              :key="i"
-              :cx="((d - durationScale.min) / (durationScale.max - durationScale.min || 1)) * 260"
-              cy="0"
-              r="3"
-              :fill="palette.textDim"
-              opacity="0.35"
-            />
+              <text x="0" y="68" font-size="17" :fill="palette.text">历史恢复中位数</text>
+              <text x="260" y="68" text-anchor="end" font-size="18" font-weight="bold" :fill="palette.text">{{ durationScale.median }} 天</text>
+              <rect x="0" y="80" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
+              <rect x="0" y="80" :width="durationScale.medianWidth" height="32" rx="8" :fill="palette.textDim" opacity="0.3">
+                <title>历史已修复的≥5%回撤，从峰值至恢复的时长中位数：{{ durationScale.median }} 个自然日</title>
+              </rect>
+              <text x="130" y="97" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">{{ (durationScale.median / durationScale.max * 100).toFixed(1) }}%</text>
 
-            <!-- 当前持续天数，用大点 + 竖线标出 -->
-            <line
-              :x1="durationScale.pos * 260"
-              y1="-14"
-              :x2="durationScale.pos * 260"
-              y2="14"
-              :stroke="drawdownColor"
-              stroke-width="1.5"
-            />
-            <circle
-              :cx="durationScale.pos * 260"
-              cy="0"
-              r="6"
-              :fill="drawdownColor"
-            />
-
-            <!-- 当前值标签 -->
-            <text
-              :x="durationScale.pos * 260"
-              y="-20"
-              text-anchor="middle"
-              font-size="16"
-              :fill="drawdownColor"
-              font-weight="bold"
-            >
-              本次 {{ durationScale.cur }} 天
-            </text>
-
-            <!-- 两端刻度 -->
-            <text x="0" y="28" text-anchor="start" font-size="16" :fill="palette.textDim" >
-              最短 {{ durationScale.min }} 天
-            </text>
-            <text x="260" y="28" text-anchor="end" font-size="16" :fill="palette.textDim" >
-              最长 {{ durationScale.max }} 天
-            </text>
-
-            <!-- 中位数参考 -->
-            <line
-              :x1="((durationScale.median - durationScale.min) / (durationScale.max - durationScale.min || 1)) * 260"
-              y1="-6"
-              :x2="((durationScale.median - durationScale.min) / (durationScale.max - durationScale.min || 1)) * 260"
-              y2="6"
-              :stroke="palette.textDim"
-              stroke-width="1"
-              stroke-dasharray="2 2"
-            />
-            <text
-              :x="((durationScale.median - durationScale.min) / (durationScale.max - durationScale.min || 1)) * 260"
-              y="50"
-              text-anchor="middle"
-              font-size="16"
-              :fill="palette.textDim"
-            >
-              中位 {{ durationScale.median }} 天
-            </text>
+              <text x="0" y="140" font-size="17" :fill="palette.text">近5年最长（100%）</text>
+              <text x="260" y="140" text-anchor="end" font-size="18" font-weight="bold" :fill="palette.text">{{ durationScale.max }} 天</text>
+            </template>
+            <template v-else>
+              <text x="130" y="36" text-anchor="middle" font-size="17" :fill="palette.textDim">暂无可比较的历史恢复样本</text>
+              <text x="130" y="66" text-anchor="middle" font-size="14" :fill="palette.textDim">仅统计已修复的 ≥5% 回撤</text>
+            </template>
           </g>
         </g>
 
         <!-- 卡片 4：左文右图 -->
-        <g filter="url(#shadow)" :transform="`translate(0, ${3 * (CARD_STEP - 216)})`">
+        <g filter="url(#shadow)" :transform="`translate(0, ${3 * (CARD_STEP - 216) + CARD_EXTRA})`">
           <rect x="70" y="828" width="660" :height="CARD_HEIGHT" rx="18" :fill="palette.card" :fill-opacity="palette.cardOpacity" :stroke="palette.border" stroke-width="1.5" />
 
           <!-- 左侧文字 -->
@@ -411,7 +367,7 @@ onUnmounted(() => {
           <text x="260" y="990" text-anchor="middle" font-size="16" :fill="palette.textDim" font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">{{ dailyText }}</text>
 
           <!-- 右侧迷你走势图：带最高/最低收盘价标识 -->
-          <g v-if="sparkline" :transform="`translate(460, 880)`">
+          <g v-if="sparkline" transform="translate(460, 897)">
             <path :d="sparkline.d" fill="none" :stroke="palette.accent" stroke-width="1.8" />
 
             <!-- 最高点 -->
@@ -446,12 +402,12 @@ onUnmounted(() => {
         </g>
 
         <g v-for="(rows, cardIndex) in cardDetails" :key="cardIndex"
-           :transform="`translate(0, ${CARD_TOP + cardIndex * CARD_STEP})`"
+           :transform="`translate(0, ${CARD_TOP + cardIndex * CARD_STEP + (cardIndex > 2 ? CARD_EXTRA : 0)})`"
            font-family="Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, sans-serif">
           <line x1="94" x2="706" y1="192" y2="192" :stroke="palette.grid" opacity="0.2" />
           <g v-for="(row, i) in rows" :key="row[0]" :transform="`translate(${94 + (i % 2) * 320}, ${224 + Math.floor(i / 2) * 38})`">
-            <text x="0" y="0" font-size="12" :fill="palette.textDim">{{ row[0] }}</text>
-            <text x="292" y="0" text-anchor="end" font-size="13" font-weight="bold" :fill="palette.text">{{ row[1] }}</text>
+            <text x="0" y="0" font-size="14" :fill="palette.textDim">{{ row[0] }}</text>
+            <text x="292" y="0" text-anchor="end" font-size="15" font-weight="bold" :fill="palette.text">{{ row[1] }}</text>
           </g>
         </g>
         <g :transform="`translate(0, ${FOOTER_TOP - 1038})`">
