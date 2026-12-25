@@ -266,9 +266,9 @@ onUnmounted(() => {
 
           <!-- 右侧进度条 -->
           <g transform="translate(420, 290)">
-            <rect x="0" y="-16" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
-            <rect x="0" y="-16" :width="ddBarWidth" height="32" rx="8" :fill="drawdownColor" opacity="0.3" />
-            <text x="130" y="1" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">当前回撤 {{ drawdownText }}</text>
+            <rect x="0" y="-12" width="260" height="24" rx="6" :fill="palette.grid" opacity="0.15" />
+            <rect x="0" y="-12" :width="ddBarWidth" height="24" rx="6" :fill="drawdownColor" />
+            <text x="130" y="1" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text" :stroke="palette.card" stroke-width="3" stroke-linejoin="round" paint-order="stroke fill">当前回撤 {{ drawdownText }}</text>
             <g v-for="t in ddTicks" :key="t">
               <line :x1="(t / maxDd) * 260" y1="18" :x2="(t / maxDd) * 260" y2="22" :stroke="palette.grid" stroke-width="1" opacity="0.4" />
               <text :x="(t / maxDd) * 260" y="28" text-anchor="middle" font-size="16" :fill="palette.textDim" >{{ t }}%</text>
@@ -291,16 +291,15 @@ onUnmounted(() => {
           <!-- 右侧：本次回撤修复进度（谷底 → 当前 → 峰值） -->
           <g v-if="recoveryScale" transform="translate(430, 497)">
             <!-- 加高进度条，将百分比固定在条内中央，避免低进度时文字溢出 -->
-            <rect x="0" y="-16" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
-            <rect x="0" y="-16" :width="recoveryScale.progress * 260" height="32" rx="8" :fill="palette.accent" opacity="0.3" />
-            <line :x1="recoveryScale.progress * 260" y1="-16" :x2="recoveryScale.progress * 260" y2="16" :stroke="palette.accent" stroke-width="2" />
+            <rect x="0" y="-12" width="260" height="24" rx="6" :fill="palette.grid" opacity="0.15" />
+            <rect x="0" y="-12" :width="recoveryScale.progress * 260" height="24" rx="6" :fill="palette.accent" />
 
             <!-- 标签 -->
             <text x="0" y="-28" text-anchor="start" font-size="16" :fill="palette.textDim" >谷底</text>
             <text x="260" y="-28" text-anchor="end" font-size="16" :fill="palette.textDim" >峰值</text>
 
             <!-- 百分比不随进度位置移动，0% 与 100% 均完整显示 -->
-            <text x="130" y="1" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">
+            <text x="130" y="1" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text" :stroke="palette.card" stroke-width="3" stroke-linejoin="round" paint-order="stroke fill">
               已修复 {{ (recoveryScale.progress * 100).toFixed(0) }}%
             </text>
             <text x="130" y="46" text-anchor="middle" font-size="16" :fill="palette.textDim" >
@@ -333,19 +332,19 @@ onUnmounted(() => {
             <template v-if="durationScale">
               <text x="0" y="0" font-size="17" :fill="palette.text">本次已持续</text>
               <text x="260" y="0" text-anchor="end" font-size="18" font-weight="bold" :fill="palette.text">{{ durationScale.cur }} 天</text>
-              <rect x="0" y="12" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
-              <rect x="0" y="12" :width="durationScale.currentWidth" height="32" rx="8" :fill="drawdownColor" opacity="0.3">
+              <rect x="0" y="16" width="260" height="24" rx="6" :fill="palette.grid" opacity="0.15" />
+              <rect x="0" y="16" :width="durationScale.currentWidth" height="24" rx="6" :fill="drawdownColor">
                 <title>本次回撤已持续 {{ durationScale.cur }} 个自然日，从最近一次高点起算</title>
               </rect>
-              <text x="130" y="29" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">{{ durationScale.currentPct.toFixed(1) }}%{{ durationScale.currentPct > 100 ? '（已超出）' : '' }}</text>
+              <text x="130" y="29" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text" :stroke="palette.card" stroke-width="3" stroke-linejoin="round" paint-order="stroke fill">{{ durationScale.currentPct.toFixed(1) }}%{{ durationScale.currentPct > 100 ? '（已超出）' : '' }}</text>
 
               <text x="0" y="68" font-size="17" :fill="palette.text">历史恢复中位数</text>
               <text x="260" y="68" text-anchor="end" font-size="18" font-weight="bold" :fill="palette.text">{{ durationScale.median }} 天</text>
-              <rect x="0" y="80" width="260" height="32" rx="8" :fill="palette.grid" opacity="0.15" />
-              <rect x="0" y="80" :width="durationScale.medianWidth" height="32" rx="8" :fill="palette.textDim" opacity="0.3">
+              <rect x="0" y="84" width="260" height="24" rx="6" :fill="palette.grid" opacity="0.15" />
+              <rect x="0" y="84" :width="durationScale.medianWidth" height="24" rx="6" :fill="palette.accent">
                 <title>历史已修复的≥5%回撤，从峰值至恢复的时长中位数：{{ durationScale.median }} 个自然日</title>
               </rect>
-              <text x="130" y="97" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text">{{ (durationScale.median / durationScale.max * 100).toFixed(1) }}%</text>
+              <text x="130" y="97" dominant-baseline="middle" text-anchor="middle" font-size="16" font-weight="bold" :fill="palette.text" :stroke="palette.card" stroke-width="3" stroke-linejoin="round" paint-order="stroke fill">{{ (durationScale.median / durationScale.max * 100).toFixed(1) }}%</text>
 
               <text x="0" y="140" font-size="17" :fill="palette.text">近5年最长（100%）</text>
               <text x="260" y="140" text-anchor="end" font-size="18" font-weight="bold" :fill="palette.text">{{ durationScale.max }} 天</text>
